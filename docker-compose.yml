@@ -26,16 +26,16 @@ services:
     build: .
     command: python run.py
     ports:
-      - "5001:5000"
-      - "5678:5678"
+      - "5000:5000"
     environment:
       PYTHONUNBUFFERED: "1"
-      DEBUGPY: "1"
     env_file:
       - .env
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_started
     restart: unless-stopped
     volumes:
       - .:/app
@@ -49,17 +49,16 @@ services:
       /app
     environment:
       PYTHONUNBUFFERED: "1"
-      DEBUGPY: "1"
     env_file:
       - .env
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_started
     restart: unless-stopped
     volumes:
       - .:/app
-    ports:
-      - "5679:5678"
 
 volumes:
   postgres_data:
