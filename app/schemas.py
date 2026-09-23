@@ -79,60 +79,46 @@ class ProcessItemsSchema(Schema):
 
 
 def validate_concepts(ai_client, tracks_lyrics):
-    max_attempts = 3
-
-    for attempt in range(1, max_attempts + 1):
+    for attempt in range(3):
         concepts = ai_client.get_concepts(tracks_lyrics)
-        logger.info("concepts=%r", concepts)
 
         if not isinstance(concepts, list) or len(concepts) != len(tracks_lyrics):
-            logger.warning("invalid concepts schema on attempt=%s response=%r", attempt, concepts)
+            logger.warning("invalid concepts response, attempt %s: %r", attempt + 1, concepts)
             continue
 
         valid = True
-        for i, t in enumerate(concepts):
-            if not (
-                isinstance(t, dict)
-                and "commontrack_id" in t
-                and "track" in t
-                and isinstance(t.get("concepts"), list)
-            ):
-                logger.warning(
-                    "invalid concepts item attempt=%s index=%s item=%r", attempt, i, t,
-                )
+        for item in concepts:
+            if not isinstance(item, dict):
                 valid = False
-                break
-
+            elif "commontrack_id" not in item or "track" not in item:
+                valid = False
+            elif not isinstance(item.get("concepts"), list):
+                valid = False
         if valid:
             return concepts
-        return None
+
+        logger.warning("invalid concepts item, attempt %s", attempt + 1)
+    return None
 
 
 def validate_semantics(ai_client, tracks_lyrics):
-    max_attempts = 3
-
-    for attempt in range(1, max_attempts + 1):
+    for attempt in range(3):
         semantics = ai_client.get_semantics(tracks_lyrics)
-        logger.info("semantics=%r", semantics)
 
         if not isinstance(semantics, list) or len(semantics) != len(tracks_lyrics):
-            logger.warning("invalid semantics schema on attempt=%s response=%r", attempt, semantics)
+            logger.warning("invalid semantics response, attempt %s: %r", attempt + 1, semantics)
             continue
 
         valid = True
-        for i, t in enumerate(semantics):
-            if not (
-                isinstance(t, dict)
-                and "commontrack_id" in t
-                and "track" in t
-                and isinstance(t.get("semantics"), list)
-            ):
-                logger.warning(
-                    "invalid semantics item attempt=%s index=%s item=%r", attempt, i, t,
-                )
+        for item in semantics:
+            if not isinstance(item, dict):
                 valid = False
-                break
-
+            elif "commontrack_id" not in item or "track" not in item:
+                valid = False
+            elif not isinstance(item.get("semantics"), list):
+                valid = False
         if valid:
             return semantics
-        return None
+
+        logger.warning("invalid semantics item, attempt %s", attempt + 1)
+    return None
