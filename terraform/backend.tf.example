@@ -1,0 +1,12 @@
+# Remote state with locking. Create the bucket first with ./bootstrap, then:
+#   cp backend.tf.example backend.tf   (edit bucket)
+#   terraform init -migrate-state
+terraform {
+  backend "s3" {
+    bucket       = "confine-tfstate-<account-id>"
+    key          = "confine/terraform.tfstate"
+    region       = "eu-north-1"
+    encrypt      = true
+    use_lockfile = true # S3-native locking (Terraform >= 1.10); no DynamoDB table needed
+  }
+}

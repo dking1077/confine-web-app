@@ -27,14 +27,52 @@ A user submits a search (e.g. a track or an artist). The request is validated, q
 - **Terraform for AWS, not click-ops** — the network and cluster are code, so the environment is reproducible, reviewable in version control, and can be torn down to stop billing.
 - **Kubernetes for the runtime** — separate web and worker Deployments scale independently, with health probes for self-healing and rolling updates.
 
+## Infrastructure (Terraform)
+
+Everything under `terraform/` provisions the AWS environment (region `eu-north-1`):
+
+| File | Provisions |
+|---|---|
+| `main.tf` | VPC (2 AZs, public/private subnets, NAT) and EKS with a managed node group |
+| `data.tf` | RDS Postgres (encrypted, private, password managed by Secrets Manager) and ElastiCache Redis, each reachable only from the EKS node security group |
+| `ecr.tf` | ECR repo with immutable tags, scan-on-push and a lifecycle policy |
+| `secrets_iam.tf` | Secrets Manager secret for app keys, plus an IRSA role giving pods read access to only those secrets |
+| `github_oidc.tf` | GitHub OIDC provider and a branch-scoped CI role that can push to ECR with no stored AWS keys |
+| `budget.tf` | Monthly cost budget with email alerts |
+| `bootstrap/` | One-off S3 bucket (versioned, encrypted) for remote state; see `backend.tf.example` |
+
+```bash
+cd terraform
+terraform init
+terraform plan -var-file=terraform.tfvars   # copy terraform.tfvars.example first
+terraform apply
+```
+
+The `terraform` GitHub Actions workflow runs `fmt`, `validate`, `tflint` and `checkov` on every PR touching `terraform/`. After apply, set the `github_ci_role_arn` output as the `AWS_ROLE_ARN` repository variable and pushes to `main` publish the image to ECR.
+
+## CI/CD
+
+| Workflow | What it does |
+|---|---|
+| `ci.yml` | `pytest`; `pip-audit` and `bandit`; Docker build with a blocking Trivy scan (HIGH/CRITICAL); on `main`, push the image to ECR tagged with the commit SHA and deploy it to EKS |
+| `security.yml` | gitleaks secret scan (full history), CodeQL SAST, weekly schedule |
+| `terraform.yml` | `fmt`, `validate`, `tflint`, blocking Checkov (`.checkov.yaml` documents each accepted finding); `terraform plan` commented on PRs; `terraform apply` on merge behind an approval gate |
+| `dependabot.yml` | Weekly updates for pip, Docker, Actions and Terraform |
+
+AWS access uses GitHub OIDC with three separate roles, each scoped by the token's `sub` claim: a read-only **plan** role (pull requests), an **apply** role (only the `terraform-apply` environment) and a **CI/deploy** role (`main` branch and the `production` environment, limited to ECR push and a namespaced EKS edit entry).
+
+`scripts/deploy_eks.sh` renders `k8s/overlays/eks` (ECR image, managed RDS/ElastiCache endpoints, IRSA service account), syncs secrets from Secrets Manager, waits for the rollouts and runs `kubectl rollout undo` if either fails.
+
+One-time setup after the first `terraform apply`: set the repo variables `AWS_ROLE_ARN`, `AWS_PLAN_ROLE_ARN` and `AWS_APPLY_ROLE_ARN` from the Terraform outputs, create the `production` and `terraform-apply` environments (add required reviewers for the approval gate), and put the app keys in the `confine/app` secret (`SECRET_KEY`, `JWT_SECRET_KEY`, `MUSIXMATCH_APIKEY`, `OPENROUTER_APIKEY`, optional `OPENROUTER_MODEL`, `SENTRY_DSN`). The apply and deploy jobs are skipped until those variables exist.
+
 ## Tech stack
 
 **Backend:** Python, Flask (app factory + Blueprints), SQLAlchemy, Marshmallow, Celery, Alembic
 **Infra:** PostgreSQL, Redis, Docker / docker-compose, Kubernetes, Gunicorn
-**Cloud:** AWS (VPC, NAT Gateway, EKS managed node groups), Terraform
+**Cloud:** AWS (VPC, EKS, RDS, ElastiCache, ECR, IAM/IRSA, Secrets Manager, S3), Terraform
 **Observability:** Prometheus (`prometheus_client`, ServiceMonitor, PrometheusRule), Sentry (error monitoring), request correlation IDs
 **External services:** MusixMatch API, OpenRouter (LLM parsing)
-**CI/CD:** GitHub Actions, pytest
+**CI/CD & security:** GitHub Actions (OIDC), pytest, Trivy, pip-audit, Bandit, gitleaks, CodeQL, Checkov, Dependabot
 
 ## Architecture
 

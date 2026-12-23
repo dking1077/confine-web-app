@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -35,6 +38,28 @@ jobs:
         run: |
           pytest -q
 
+  security:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: dependency vulnerabilities (pip-audit)
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements.txt
+
+      - name: static analysis (bandit, medium+ severity and confidence)
+        run: |
+          pip install bandit
+          bandit -r app -ll -ii
+
   docker:
     runs-on: ubuntu-latest
     needs: test
@@ -45,3 +70,67 @@ jobs:
 
       - name: build image
         run: docker build -t confine-web-app:ci .
+
+      - name: scan image (trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: confine-web-app:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+  push-ecr:
+    runs-on: ubuntu-latest
+    needs: [docker, security]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.AWS_ROLE_ARN != ''
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      image: ${{ steps.build.outputs.image }}
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      # Short-lived credentials via GitHub OIDC; see terraform/github_oidc.tf
+      - name: configure aws credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: eu-north-1
+
+      - name: login to ecr
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: build and push
+        id: build
+        run: |
+          IMAGE=${{ steps.ecr.outputs.registry }}/confine-web-app:${{ github.sha }}
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: push-ecr
+    # The `production` environment can require a manual approval in repo settings.
+    environment: production
+    concurrency: deploy-production
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: configure aws credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: eu-north-1
+
+      - name: deploy to eks (rolls back on failure)
+        run: scripts/deploy_eks.sh "${{ needs.push-ecr.outputs.image }}"

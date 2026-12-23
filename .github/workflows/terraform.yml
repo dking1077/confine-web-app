@@ -1,0 +1,135 @@
+name: terraform
+
+on:
+  pull_request:
+    paths: ["terraform/**", ".checkov.yaml", ".github/workflows/terraform.yml"]
+  push:
+    branches: [main]
+    paths: ["terraform/**", ".checkov.yaml", ".github/workflows/terraform.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: fmt
+        run: terraform fmt -check -recursive
+
+      - name: init (no backend)
+        run: terraform init -backend=false
+
+      - name: validate
+        run: terraform validate
+
+      - uses: terraform-linters/setup-tflint@v4
+
+      - name: tflint
+        run: |
+          tflint --init
+          tflint
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Blocking: accepted findings and their reasons live in .checkov.yaml
+      - name: checkov (policy as code)
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          config_file: .checkov.yaml
+
+  plan:
+    if: github.event_name == 'pull_request' && vars.AWS_PLAN_ROLE_ARN != ''
+    needs: [validate, security]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash # enables pipefail so a failed plan fails the step despite `| tee`
+        working-directory: terraform
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: eu-north-1
+
+      # backend.tf is gitignored locally; CI always uses the shared remote state.
+      - name: configure remote state
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          sed "s/<account-id>/$ACCOUNT/" backend.tf.example > backend.tf
+
+      - run: terraform init -input=false
+
+      - name: plan
+        id: plan
+        run: terraform plan -input=false -no-color -lock-timeout=60s 2>&1 | tee plan.txt
+
+      - name: comment plan on PR
+        if: always() && steps.plan.outcome != 'skipped'
+        uses: actions/github-script@v7
+        env:
+          PLAN_OUTCOME: ${{ steps.plan.outcome }}
+        with:
+          script: |
+            const fs = require('fs');
+            let plan = fs.readFileSync('terraform/plan.txt', 'utf8');
+            if (plan.length > 60000) plan = plan.slice(-60000);
+            const body = `### Terraform plan (${process.env.PLAN_OUTCOME})\n<details><summary>Show plan</summary>\n\n\`\`\`\n${plan}\n\`\`\`\n</details>`;
+            await github.rest.issues.createComment({
+              ...context.repo, issue_number: context.issue.number, body,
+            });
+
+  apply:
+    if: github.event_name == 'push' && vars.AWS_APPLY_ROLE_ARN != ''
+    needs: [validate, security]
+    runs-on: ubuntu-latest
+    # Configure required reviewers on the `terraform-apply` environment for a manual approval gate.
+    environment: terraform-apply
+    concurrency: terraform-apply # never run two applies against the same state
+    permissions:
+      id-token: write
+      contents: read
+    defaults:
+      run:
+        working-directory: terraform
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
+          aws-region: eu-north-1
+
+      - name: configure remote state
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          sed "s/<account-id>/$ACCOUNT/" backend.tf.example > backend.tf
+
+      - run: terraform init -input=false
+
+      - run: terraform plan -input=false -out=tfplan
+
+      - run: terraform apply -input=false tfplan

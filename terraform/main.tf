@@ -1,29 +1,15 @@
-# 1. TERRAFORM BLOCK: which providers (plugins) Terraform needs and which versions.
-#    "~> 5.0" means any 5.x release, but not 6.0. Versions get locked in .terraform.lock.hcl.
-terraform {
-  required_providers {
-    aws = { source = "hashicorp/aws", version = "~> 5.0" }
-  }
-}
-
-# 2. PROVIDER BLOCK: how to talk to AWS. Everything is created in eu-north-1 (Stockholm).
-#    Credentials are not here; they come from ~/.aws/credentials or environment variables.
-provider "aws" {
-  region = "eu-north-1"
-}
-
-# 3. DATA SOURCE: READ-ONLY lookup of the AZs available in this region.
+# DATA SOURCE: READ-ONLY lookup of the AZs available in this region.
 #    Nothing is created. Used below so we don't hardcode AZ names.
 data "aws_availability_zones" "available" {}
 
-# 4. VPC MODULE: a ready-made community module that builds the network.
+# VPC MODULE: a ready-made community module that builds the network.
 #    Creates the VPC, subnets, route tables, Internet Gateway and NAT Gateway.
 module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
   version = "~> 5.0"
 
-  name = "confine-vpc"
-  cidr = "10.0.0.0/16" # the VPC's whole private IP range (~65k addresses)
+  name = "${var.project}-vpc"
+  cidr = var.vpc_cidr # the VPC's whole private IP range (~65k addresses)
 
   # Use the first 2 AZs so the cluster survives one AZ failing.
   azs = slice(data.aws_availability_zones.available.names, 0, 2)
@@ -39,14 +25,14 @@ module "vpc" {
   single_nat_gateway = true
 }
 
-# 5. EKS MODULE: creates the managed Kubernetes cluster (control plane run by AWS),
+# EKS MODULE: creates the managed Kubernetes cluster (control plane run by AWS),
 #    plus the IAM roles, security groups and worker node group it needs.
 module "eks" {
   source  = "terraform-aws-modules/eks/aws"
   version = "~> 20.0"
 
-  cluster_name    = "confine"
-  cluster_version = "1.31" # Kubernetes version; EKS retires old versions, so check it's supported
+  cluster_name    = var.project
+  cluster_version = var.cluster_version # Kubernetes version; EKS retires old versions, so check it's supported
 
   # Reference to module outputs -> implicit dependency: the VPC is created first.
   vpc_id     = module.vpc.vpc_id
@@ -57,19 +43,27 @@ module "eks" {
   # Gives the IAM user that runs terraform apply admin rights inside the cluster.
   enable_cluster_creator_admin_permissions = true
 
+  # Lets the GitHub deploy role run kubectl, limited to the app namespace.
+  access_entries = {
+    github_ci = {
+      principal_arn = aws_iam_role.github_ci.arn
+      policy_associations = {
+        edit = {
+          policy_arn   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy"
+          access_scope = { type = "namespace", namespaces = [var.k8s_namespace] }
+        }
+      }
+    }
+  }
+
   # Managed node group: AWS provisions and updates the EC2 worker nodes for you.
   eks_managed_node_groups = {
     default = {
-      instance_types = ["t3.small"] # small and cheap; limited pods per node
-      min_size       = 1            # autoscaling floor
-      max_size       = 3            # autoscaling ceiling
-      desired_size   = 2            # starts with 2 nodes
+      instance_types = var.node_instance_types # small and cheap; limited pods per node
+      min_size       = 1                       # autoscaling floor
+      max_size       = 3                       # autoscaling ceiling
+      desired_size   = 2                       # starts with 2 nodes
     }
   }
 }
 
-# 6. OUTPUT: printed after apply. Use it with:
-#    aws eks update-kubeconfig --name confine --region eu-north-1
-output "cluster_name" {
-  value = module.eks.cluster_name
-}
