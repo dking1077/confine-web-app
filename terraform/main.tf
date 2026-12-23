@@ -29,7 +29,7 @@ module "vpc" {
 #    plus the IAM roles, security groups and worker node group it needs.
 module "eks" {
   source  = "terraform-aws-modules/eks/aws"
-  version = "~> 20.0"
+  version = "~> 21.30"
 
   cluster_name    = var.project
   cluster_version = var.cluster_version # Kubernetes version; EKS retires old versions, so check it's supported
