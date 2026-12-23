@@ -34,7 +34,7 @@ A user submits a search (e.g. a track or an artist). The request is validated, q
 **Cloud:** AWS (VPC, EKS, RDS, ElastiCache, ECR, IAM/IRSA, Secrets Manager, S3), Terraform
 **Observability:** Prometheus (`prometheus_client`, ServiceMonitor, PrometheusRule), Sentry (error monitoring), request correlation IDs
 **External services:** MusixMatch API, OpenRouter (LLM parsing)
-**CI/CD & security:** GitHub Actions (OIDC), pytest, Trivy, pip-audit, Bandit, gitleaks, CodeQL, Checkov, Dependabot
+**CI/CD & security:** GitHub Actions (OIDC), pytest, Trivy, pip-audit, Bandit, gitleaks, CodeQL, Checkov
 
 ## Architecture
 
@@ -153,29 +153,49 @@ The only link between `metrics.py` and the rule files is the metric and label na
 
 ## Infrastructure (AWS + Terraform)
 
-`terraform/` provisions the AWS environment in `eu-north-1`:
+Everything runs in `eu-north-1` and is defined in `terraform/`.
 
-| File | Provisions |
-|------|------------|
-| `main.tf` | VPC (`10.0.0.0/16`, 2 AZs, public/private subnets, single shared NAT) and an EKS cluster (`confine`, Kubernetes 1.31, managed `t3.small` node group, min 1 / desired 2 / max 3). Also grants the CI role namespaced `kubectl` access |
-| `data.tf` | RDS Postgres (encrypted, private, backups, password generated and held by Secrets Manager) and ElastiCache Redis (encrypted at rest). Both accept traffic only from the EKS node security group |
-| `ecr.tf` | ECR repository with immutable tags, scan-on-push and a lifecycle policy |
-| `secrets_iam.tf` | Secrets Manager secret for app keys, and an IRSA role so pods can read only the secrets they need |
-| `github_oidc.tf` | GitHub OIDC provider and two roles: apply and CI/deploy, each scoped by the token's `sub` claim |
-| `variables.tf` / `outputs.tf` / `versions.tf` | Inputs, outputs, provider versions and default tags. See `terraform.tfvars.example` |
-| `bootstrap/` | One-off S3 bucket for remote state. See `backend.tf.example` |
+```
+GitHub Actions ──OIDC──> IAM roles ──> ECR (images)
+                                   └─> EKS (web + Celery pods) ──> RDS Postgres
+                                            │                  └─> ElastiCache Redis
+                                            └─ IRSA role ──> Secrets Manager (app keys)
+```
+
+| File | What it creates |
+|------|-----------------|
+| `main.tf` | VPC (2 AZs, public and private subnets, one NAT) and the EKS cluster with a managed node group. Also gives the CI role `kubectl` access to the app namespace |
+| `data.tf` | RDS Postgres and ElastiCache Redis in private subnets, reachable only from the EKS nodes. RDS generates its own password and stores it in Secrets Manager |
+| `ecr.tf` | Image repository with immutable tags, scan on push and a lifecycle policy |
+| `secrets_iam.tf` | Secrets Manager secret for the app keys, and an IRSA role so only the app's service account can read it |
+| `github_oidc.tf` | GitHub OIDC provider plus two roles: **ci** (push to ECR, deploy to EKS) and **apply** (Terraform) |
+| `variables.tf`, `outputs.tf`, `versions.tf` | Inputs (see `terraform.tfvars.example`), outputs, provider versions and default tags |
+| `bootstrap/` | One-off S3 bucket for remote state |
+
+### First-time setup
 
 ```bash
-cd terraform
-terraform init
-terraform plan
-terraform apply
+# 1. remote state bucket (once)
+cd terraform/bootstrap && terraform init && terraform apply
+
+# 2. main stack
+cd .. && cp backend.tf.example backend.tf   # put your account id in the bucket name
+cp terraform.tfvars.example terraform.tfvars
+terraform init && terraform apply
+
+# 3. point kubectl at the cluster
 aws eks update-kubeconfig --name confine --region eu-north-1
 ```
 
-Requires AWS credentials in `~/.aws/credentials` or environment variables. To move to remote state, run `terraform apply` in `terraform/bootstrap`, copy `backend.tf.example` to `backend.tf` and run `terraform init -migrate-state`.
+Then put the app keys in the secret created by Terraform (`SECRET_KEY`, `JWT_SECRET_KEY`, `MUSIXMATCH_APIKEY`, `OPENROUTER_APIKEY`, optionally `OPENROUTER_MODEL` and `SENTRY_DSN`):
 
-RDS, ElastiCache, EKS and the NAT Gateway bill hourly. Set `db_deletion_protection = false` for a throwaway environment and run `terraform destroy` when finished. Known gaps: Redis in-transit TLS needs app changes, the public cluster endpoint and single NAT are not production-hardened, and the apply role is broad (see `.checkov.yaml` for every accepted finding and its reason). See `notes/aws/aws_architecture.txt` for the traffic-flow diagram.
+```bash
+aws secretsmanager put-secret-value --secret-id confine/app --secret-string file://secrets.json
+```
+
+State is kept in S3 with lockfile locking. RDS, ElastiCache, EKS and the NAT Gateway bill hourly, so run `terraform destroy` when you're done (set `db_deletion_protection = false` first).
+
+Known gaps: Redis in-transit TLS needs app changes, the EKS endpoint is public, there is a single NAT, and the apply role has admin access. Every accepted Checkov finding and its reason is listed in `.checkov.yaml`. See `notes/aws/aws_architecture.txt` for the traffic flow.
 
 ## Kubernetes
 
@@ -233,26 +253,39 @@ Tests focus on verifying that the centralized API response contract holds across
 
 ## CI/CD
 
-| Workflow | What it does |
-|----------|--------------|
-| `ci.yml` | `pytest`; `pip-audit` and `bandit`; Docker build with a blocking Trivy scan (HIGH/CRITICAL). On `main`: push the image to ECR tagged with the commit SHA, then deploy it to EKS behind the `production` environment |
-| `security.yml` | gitleaks secret scan (full history) and CodeQL, on pushes, PRs and weekly |
-| `terraform.yml` | `fmt`, `validate` and blocking Checkov. On merge, `terraform plan` and `apply` run behind the `terraform-apply` environment |
-| `dependabot.yml` | Weekly updates for pip, Docker, Actions and Terraform |
+Three workflows in `.github/workflows/`.
 
-The private `prompts.py` module is stubbed in CI.
+| Workflow | Runs on | Steps |
+|----------|---------|-------|
+| `ci.yml` | PRs and pushes | `pytest`, `pip-audit`, `bandit`, then a Docker build with a Trivy scan that fails on HIGH/CRITICAL. On `main` it also pushes the image to ECR (tagged with the commit SHA) and deploys it to EKS |
+| `terraform.yml` | changes under `terraform/` | `fmt`, `validate` and Checkov (blocking). On `main` it also runs `plan` and `apply` |
+| `security.yml` | PRs, pushes, weekly | gitleaks secret scan and CodeQL |
 
-AWS access uses GitHub OIDC, so no long-lived keys are stored. Two roles are scoped by the token's `sub` claim: an **apply** role (only the `terraform-apply` environment) and a **CI/deploy** role (`main` branch and the `production` environment, limited to ECR push and a namespaced EKS edit entry).
+**Application path:** PR → tests and scans → merge → image pushed to ECR → `scripts/deploy_eks.sh` (approval on the `production` environment).
 
-`scripts/deploy_eks.sh` renders `k8s/overlays/eks`, syncs secrets from Secrets Manager, waits for the web and worker rollouts and runs `kubectl rollout undo` if either fails.
+**Infrastructure path:** PR → fmt, validate, Checkov → merge → `terraform apply` (approval on the `terraform-apply` environment).
 
-One-time setup after the first `terraform apply`:
+### How it authenticates to AWS
 
-1. Set the repo variables `AWS_ROLE_ARN` and `AWS_APPLY_ROLE_ARN` from the Terraform outputs (`github_ci_role_arn`, `github_apply_role_arn`).
-2. Create the `production` and `terraform-apply` GitHub environments and add required reviewers for the approval gate.
-3. Put the app keys in the `confine/app` secret: `SECRET_KEY`, `JWT_SECRET_KEY`, `MUSIXMATCH_APIKEY`, `OPENROUTER_APIKEY`, and optionally `OPENROUTER_MODEL` and `SENTRY_DSN`.
+There are no AWS keys in GitHub. Jobs request a short-lived token through OIDC and assume a role, and each role's trust policy only accepts tokens from this repo:
 
-The apply and deploy jobs are skipped until their variables exist.
+| Role | Who can assume it | Can do |
+|------|-------------------|--------|
+| ci | `main` branch, `production` environment | Push to ECR, read the app secrets, `kubectl` in the app namespace |
+| apply | `terraform-apply` environment only | Run Terraform (AdministratorAccess) |
+
+### How a deploy works
+
+`scripts/deploy_eks.sh` looks up the RDS and Redis endpoints, renders `k8s/overlays/eks` with the new image tag, applies it, syncs secrets from Secrets Manager and waits for the web and worker rollouts. If either fails it runs `kubectl rollout undo`.
+
+### Setting it up
+
+After the first `terraform apply`:
+
+1. Add repo variables `AWS_ROLE_ARN` and `AWS_APPLY_ROLE_ARN` from the Terraform outputs `github_ci_role_arn` and `github_apply_role_arn`.
+2. Create the `production` and `terraform-apply` environments in GitHub and add required reviewers.
+
+Until those variables exist, the push, deploy and apply jobs are skipped, so the repo still works without AWS. The private `prompts.py` module is stubbed in CI.
 
 ## Deployment
 

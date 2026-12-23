@@ -35,5 +35,5 @@ skip-check:
   - CKV_AWS_274   # apply role is AdministratorAccess; gated by environment approval + branch/env-scoped OIDC
   - CKV_AWS_356   # ecr:GetAuthorizationToken and Describe* calls do not support resource scoping
   # Module/data-source pinning
-  - CKV_TF_1      # community modules pinned by version range, tracked via Dependabot
+  - CKV_TF_1      # community modules pinned by version range
   - CKV_AWS_394   # AZ data source only used to pick the first two zones
