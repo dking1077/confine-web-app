@@ -14,7 +14,7 @@ A user submits a search (e.g. a track or an artist). The request is validated, q
 - Request correlation IDs that trace a single request across Flask and Celery
 - Prometheus metrics, SLO recording rules, and burn-rate alerts
 - Audit logging for security-relevant user actions
-- AWS infrastructure (VPC + EKS) defined as code with Terraform
+- AWS infrastructure (VPC, EKS, RDS, ElastiCache, ECR, IAM) defined as code with Terraform, with plan/apply and image deploys automated through GitHub Actions
 
 ## Why these design choices
 
@@ -24,46 +24,8 @@ A user submits a search (e.g. a track or an artist). The request is validated, q
 - **Centralized response contract (`ok` / `code` / `message` / `data`)** — every route returns the same shape whether it succeeds or fails, which makes the frontend's error handling and any future API consumer's integration trivial and predictable.
 - **Request IDs propagated through Celery** — once work leaves the Flask process and enters a task queue, tracing a single user action across logs gets hard fast. Binding a request ID at the entrypoint and threading it through task signals keeps that traceable.
 - **Prometheus pull-based metrics with SLO alerting** — metrics are exposed at `/metrics` and scraped declaratively. Alerts are defined against an SLO (99.5% availability, 95% of requests under 0.5s) using multi-window burn rates, so pages fire on real user impact rather than noisy thresholds.
-- **Terraform for AWS, not click-ops** — the network and cluster are code, so the environment is reproducible, reviewable in version control, and can be torn down to stop billing.
+- **Terraform for AWS, not click-ops** — the network, cluster, data stores and CI access are code, so the environment is reproducible, reviewable in version control, and can be torn down to stop billing.
 - **Kubernetes for the runtime** — separate web and worker Deployments scale independently, with health probes for self-healing and rolling updates.
-
-## Infrastructure (Terraform)
-
-Everything under `terraform/` provisions the AWS environment (region `eu-north-1`):
-
-| File | Provisions |
-|---|---|
-| `main.tf` | VPC (2 AZs, public/private subnets, NAT) and EKS with a managed node group |
-| `data.tf` | RDS Postgres (encrypted, private, password managed by Secrets Manager) and ElastiCache Redis, each reachable only from the EKS node security group |
-| `ecr.tf` | ECR repo with immutable tags, scan-on-push and a lifecycle policy |
-| `secrets_iam.tf` | Secrets Manager secret for app keys, plus an IRSA role giving pods read access to only those secrets |
-| `github_oidc.tf` | GitHub OIDC provider and a branch-scoped CI role that can push to ECR with no stored AWS keys |
-| `budget.tf` | Monthly cost budget with email alerts |
-| `bootstrap/` | One-off S3 bucket (versioned, encrypted) for remote state; see `backend.tf.example` |
-
-```bash
-cd terraform
-terraform init
-terraform plan -var-file=terraform.tfvars   # copy terraform.tfvars.example first
-terraform apply
-```
-
-The `terraform` GitHub Actions workflow runs `fmt`, `validate`, `tflint` and `checkov` on every PR touching `terraform/`. After apply, set the `github_ci_role_arn` output as the `AWS_ROLE_ARN` repository variable and pushes to `main` publish the image to ECR.
-
-## CI/CD
-
-| Workflow | What it does |
-|---|---|
-| `ci.yml` | `pytest`; `pip-audit` and `bandit`; Docker build with a blocking Trivy scan (HIGH/CRITICAL); on `main`, push the image to ECR tagged with the commit SHA and deploy it to EKS |
-| `security.yml` | gitleaks secret scan (full history), CodeQL SAST, weekly schedule |
-| `terraform.yml` | `fmt`, `validate`, `tflint`, blocking Checkov (`.checkov.yaml` documents each accepted finding); `terraform plan` commented on PRs; `terraform apply` on merge behind an approval gate |
-| `dependabot.yml` | Weekly updates for pip, Docker, Actions and Terraform |
-
-AWS access uses GitHub OIDC with three separate roles, each scoped by the token's `sub` claim: a read-only **plan** role (pull requests), an **apply** role (only the `terraform-apply` environment) and a **CI/deploy** role (`main` branch and the `production` environment, limited to ECR push and a namespaced EKS edit entry).
-
-`scripts/deploy_eks.sh` renders `k8s/overlays/eks` (ECR image, managed RDS/ElastiCache endpoints, IRSA service account), syncs secrets from Secrets Manager, waits for the rollouts and runs `kubectl rollout undo` if either fails.
-
-One-time setup after the first `terraform apply`: set the repo variables `AWS_ROLE_ARN`, `AWS_PLAN_ROLE_ARN` and `AWS_APPLY_ROLE_ARN` from the Terraform outputs, create the `production` and `terraform-apply` environments (add required reviewers for the approval gate), and put the app keys in the `confine/app` secret (`SECRET_KEY`, `JWT_SECRET_KEY`, `MUSIXMATCH_APIKEY`, `OPENROUTER_APIKEY`, optional `OPENROUTER_MODEL`, `SENTRY_DSN`). The apply and deploy jobs are skipped until those variables exist.
 
 ## Tech stack
 
@@ -102,8 +64,9 @@ app/
 
 alembic/                # Database migration scripts
 .github/workflows/      # GitHub Actions CI (tests + Docker build)
-k8s/                    # Kubernetes manifests, ServiceMonitor, and PrometheusRule
-terraform/              # AWS infrastructure as code (VPC + EKS)
+k8s/                    # Kubernetes manifests, ServiceMonitor, PrometheusRule, and EKS overlay
+scripts/                # Load tests and the EKS deploy script
+terraform/              # AWS infrastructure as code (network, EKS, RDS, ElastiCache, ECR, IAM)
 notes/                  # AWS traffic-flow and monitoring write-ups
 tests/                  # Pytest test suite
 Dockerfile              # Container image definition
@@ -190,14 +153,18 @@ The only link between `metrics.py` and the rule files is the metric and label na
 
 ## Infrastructure (AWS + Terraform)
 
-`terraform/main.tf` provisions the AWS foundation in `eu-north-1`:
+`terraform/` provisions the AWS environment in `eu-north-1`:
 
-| Resource | Module | Details |
-|----------|--------|---------|
-| VPC | `terraform-aws-modules/vpc` | `10.0.0.0/16` across 2 availability zones, public and private subnets |
-| NAT Gateway | (part of VPC module) | Single shared NAT so private nodes can pull images without being publicly reachable |
-| EKS cluster | `terraform-aws-modules/eks` | Cluster `confine`, Kubernetes 1.31, nodes and cluster networking in private subnets |
-| Node group | (part of EKS module) | Managed, `t3.small`, min 1 / desired 2 / max 3 |
+| File | Provisions |
+|------|------------|
+| `main.tf` | VPC (`10.0.0.0/16`, 2 AZs, public/private subnets, single shared NAT) and an EKS cluster (`confine`, Kubernetes 1.31, managed `t3.small` node group, min 1 / desired 2 / max 3). Also grants the CI role namespaced `kubectl` access |
+| `data.tf` | RDS Postgres (encrypted, private, backups, password generated and held by Secrets Manager) and ElastiCache Redis (encrypted at rest). Both accept traffic only from the EKS node security group |
+| `ecr.tf` | ECR repository with immutable tags, scan-on-push and a lifecycle policy |
+| `secrets_iam.tf` | Secrets Manager secret for app keys, and an IRSA role so pods can read only the secrets they need |
+| `github_oidc.tf` | GitHub OIDC provider and three roles: plan (read-only), apply and CI/deploy, each scoped by the token's `sub` claim |
+| `budget.tf` | Optional monthly budget alert (set `budget_alert_email`) |
+| `variables.tf` / `outputs.tf` / `versions.tf` | Inputs, outputs, provider versions and default tags. See `terraform.tfvars.example` |
+| `bootstrap/` | One-off S3 bucket for remote state. See `backend.tf.example` |
 
 ```bash
 cd terraform
@@ -207,7 +174,9 @@ terraform apply
 aws eks update-kubeconfig --name confine --region eu-north-1
 ```
 
-Requires AWS credentials in `~/.aws/credentials` or environment variables. The single NAT Gateway and public cluster endpoint keep cost down but are not production-hardened. Run `terraform destroy` when finished to stop hourly billing. See `notes/aws/aws_architecture.txt` for the traffic-flow diagram.
+Requires AWS credentials in `~/.aws/credentials` or environment variables. To move to remote state, run `terraform apply` in `terraform/bootstrap`, copy `backend.tf.example` to `backend.tf` and run `terraform init -migrate-state`.
+
+RDS, ElastiCache, EKS and the NAT Gateway bill hourly. Set `db_deletion_protection = false` for a throwaway environment and run `terraform destroy` when finished. Known gaps: Redis in-transit TLS needs app changes, the public cluster endpoint and single NAT are not production-hardened, and the apply role is broad (see `.checkov.yaml` for every accepted finding and its reason). See `notes/aws/aws_architecture.txt` for the traffic-flow diagram.
 
 ## Kubernetes
 
@@ -228,6 +197,8 @@ Manifests in `k8s/`:
 kubectl apply -f k8s/
 kubectl get pods
 ```
+
+For EKS, `k8s/overlays/eks` reuses these manifests but pulls the image from ECR, points at the managed RDS and ElastiCache endpoints instead of the in-cluster Postgres and Redis, and runs under the IRSA service account. It is rendered and applied by `scripts/deploy_eks.sh` (see CI/CD).
 
 The ServiceMonitor and PrometheusRule require the Prometheus Operator (for example via the `kube-prometheus-stack` Helm chart, release name `monitoring`).
 
@@ -263,14 +234,31 @@ Tests focus on verifying that the centralized API response contract holds across
 
 ## CI/CD
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request:
+| Workflow | What it does |
+|----------|--------------|
+| `ci.yml` | `pytest`; `pip-audit` and `bandit`; Docker build with a blocking Trivy scan (HIGH/CRITICAL). On `main`: push the image to ECR tagged with the commit SHA, then deploy it to EKS behind the `production` environment |
+| `security.yml` | gitleaks secret scan (full history) and CodeQL, on pushes, PRs and weekly |
+| `terraform.yml` | `fmt`, `validate`, `tflint` and blocking Checkov. On PRs, `terraform plan` is posted as a comment. On merge, `terraform apply` runs behind the `terraform-apply` environment |
+| `dependabot.yml` | Weekly updates for pip, Docker, Actions and Terraform |
 
-1. **test** — installs dependencies on Python 3.11 and runs `pytest` (the private `prompts.py` module is stubbed in CI)
-2. **docker** — builds the container image, only after tests pass
+The private `prompts.py` module is stubbed in CI.
+
+AWS access uses GitHub OIDC, so no long-lived keys are stored. Three roles are scoped by the token's `sub` claim: a read-only **plan** role (pull requests), an **apply** role (only the `terraform-apply` environment) and a **CI/deploy** role (`main` branch and the `production` environment, limited to ECR push and a namespaced EKS edit entry).
+
+`scripts/deploy_eks.sh` renders `k8s/overlays/eks`, syncs secrets from Secrets Manager, waits for the web and worker rollouts and runs `kubectl rollout undo` if either fails.
+
+One-time setup after the first `terraform apply`:
+
+1. Set the repo variables `AWS_ROLE_ARN`, `AWS_PLAN_ROLE_ARN` and `AWS_APPLY_ROLE_ARN` from the Terraform outputs (`github_ci_role_arn`, `github_plan_role_arn`, `github_apply_role_arn`).
+2. Create the `production` and `terraform-apply` GitHub environments and add required reviewers for the approval gate.
+3. Put the app keys in the `confine/app` secret: `SECRET_KEY`, `JWT_SECRET_KEY`, `MUSIXMATCH_APIKEY`, `OPENROUTER_APIKEY`, and optionally `OPENROUTER_MODEL` and `SENTRY_DSN`.
+
+The plan, apply and deploy jobs are skipped until their variables exist.
 
 ## Deployment
 
 - `Dockerfile` builds a production image served with Gunicorn (`wsgi:app`)
 - `docker-compose.prod.yml` defines a production-style multi-service layout
-- `terraform/` provisions the AWS VPC and EKS cluster
-- `k8s/` contains Kubernetes manifests for the web service, Celery worker, Redis, PostgreSQL, config, and secrets, plus the Prometheus `ServiceMonitor` and `PrometheusRule`
+- `terraform/` provisions the AWS network, EKS, RDS, ElastiCache, ECR, IAM and Secrets Manager
+- `k8s/` contains Kubernetes manifests for the web service, Celery worker, Redis, PostgreSQL, config, and secrets, plus the Prometheus `ServiceMonitor` and `PrometheusRule`; `k8s/overlays/eks` adapts them for AWS
+- `scripts/deploy_eks.sh` is the CD entry point used by `ci.yml`
