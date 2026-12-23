@@ -6,7 +6,7 @@ data "aws_availability_zones" "available" {}
 #    Creates the VPC, subnets, route tables, Internet Gateway and NAT Gateway.
 module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
-  version = "~> 5.0"
+  version = "~> 6.9"
 
   name = "${var.project}-vpc"
   cidr = var.vpc_cidr # the VPC's whole private IP range (~65k addresses)
