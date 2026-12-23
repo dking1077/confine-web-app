@@ -1,0 +1,39 @@
+directory:
+  - terraform
+framework:
+  - terraform
+skip-path:
+  - terraform/.terraform
+quiet: true
+compact: true
+
+# Accepted findings for a single-environment demo stack. Each skip is a
+# cost/complexity tradeoff; revisit before running this in a shared or prod account.
+skip-check:
+  # Cost: single-AZ / micro instances by design (toggle via var.db_multi_az)
+  - CKV_AWS_157   # RDS Multi-AZ is opt-in through var.db_multi_az
+  - CKV2_AWS_50   # single-node Redis
+  - CKV_AWS_353   # Performance Insights unsupported/unneeded on micro instances
+  - CKV_AWS_118   # RDS enhanced monitoring (extra IAM role + cost)
+  - CKV2_AWS_30   # RDS query logging parameter group
+  # KMS customer-managed keys: AWS-managed encryption is used instead
+  - CKV_AWS_136   # ECR
+  - CKV_AWS_149   # Secrets Manager
+  - CKV_AWS_191   # ElastiCache
+  - CKV_AWS_145   # S3 state bucket
+  # Known gap: in-transit Redis TLS needs app changes (rediss:// + Celery ssl options)
+  - CKV_AWS_30
+  - CKV_AWS_31
+  # Secrets rotation: third-party API keys cannot be rotated automatically
+  - CKV2_AWS_57
+  # State bucket extras not needed for a single-account demo
+  - CKV_AWS_18
+  - CKV_AWS_144
+  - CKV2_AWS_61
+  - CKV2_AWS_62
+  # IAM
+  - CKV_AWS_274   # apply role is AdministratorAccess; gated by environment approval + branch/env-scoped OIDC
+  - CKV_AWS_356   # ecr:GetAuthorizationToken and Describe* calls do not support resource scoping
+  # Module/data-source pinning
+  - CKV_TF_1      # community modules pinned by version range, tracked via Dependabot
+  - CKV_AWS_394   # AZ data source only used to pick the first two zones

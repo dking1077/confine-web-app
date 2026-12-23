@@ -23,3 +23,8 @@ terraform/.terraform/
 *.tfstate
 *.tfstate.*
 terraform/file.txt
+# terraform
+terraform/.terraform/
+*.tfvars
+!*.tfvars.example
+terraform/backend.tf

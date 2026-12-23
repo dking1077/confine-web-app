@@ -100,6 +100,6 @@ def stable_id(prefix: str, commontrack_id: int, name: str, evidence: str) -> str
     name_norm = (name or "").strip().lower()
     evidence_norm = (evidence or "").strip().lower()
     raw = f"{commontrack_id}|{name_norm}|{evidence_norm}".encode("utf-8")
-    return f"{prefix}_{hashlib.sha1(raw).hexdigest()[:16]}"
+    return f"{prefix}_{hashlib.sha1(raw, usedforsecurity=False).hexdigest()[:16]}"
 
 

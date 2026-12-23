@@ -1,0 +1,21 @@
+# Placeholders (DB_HOST, REDIS_HOST, APP_ROLE_ARN) must be filled in before applying.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: confine-config
+data:
+  DB_HOST: ${DB_HOST}
+  DB_PORT: "5432"
+  DB_NAME: confine
+  DB_USER: confine
+  # database.py bootstraps the app role/DB through the master user
+  POSTGRES_HOST: ${DB_HOST}
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: confine
+  REDIS_URL: redis://${REDIS_HOST}:6379/0
+  CELERY_BROKER_URL: redis://${REDIS_HOST}:6379/0
+  CELERY_RESULT_BACKEND: redis://${REDIS_HOST}:6379/0
+  REDIS_URL_CACHE: redis://${REDIS_HOST}:6379/2
+  REDIS_URL_BLOCKLIST: redis://${REDIS_HOST}:6379/3
+  REDIS_URL_JOBS: redis://${REDIS_HOST}:6379/4
+  SENTRY_ENVIRONMENT: production
