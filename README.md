@@ -161,8 +161,7 @@ The only link between `metrics.py` and the rule files is the metric and label na
 | `data.tf` | RDS Postgres (encrypted, private, backups, password generated and held by Secrets Manager) and ElastiCache Redis (encrypted at rest). Both accept traffic only from the EKS node security group |
 | `ecr.tf` | ECR repository with immutable tags, scan-on-push and a lifecycle policy |
 | `secrets_iam.tf` | Secrets Manager secret for app keys, and an IRSA role so pods can read only the secrets they need |
-| `github_oidc.tf` | GitHub OIDC provider and three roles: plan (read-only), apply and CI/deploy, each scoped by the token's `sub` claim |
-| `budget.tf` | Optional monthly budget alert (set `budget_alert_email`) |
+| `github_oidc.tf` | GitHub OIDC provider and two roles: apply and CI/deploy, each scoped by the token's `sub` claim |
 | `variables.tf` / `outputs.tf` / `versions.tf` | Inputs, outputs, provider versions and default tags. See `terraform.tfvars.example` |
 | `bootstrap/` | One-off S3 bucket for remote state. See `backend.tf.example` |
 
@@ -238,22 +237,22 @@ Tests focus on verifying that the centralized API response contract holds across
 |----------|--------------|
 | `ci.yml` | `pytest`; `pip-audit` and `bandit`; Docker build with a blocking Trivy scan (HIGH/CRITICAL). On `main`: push the image to ECR tagged with the commit SHA, then deploy it to EKS behind the `production` environment |
 | `security.yml` | gitleaks secret scan (full history) and CodeQL, on pushes, PRs and weekly |
-| `terraform.yml` | `fmt`, `validate`, `tflint` and blocking Checkov. On PRs, `terraform plan` is posted as a comment. On merge, `terraform apply` runs behind the `terraform-apply` environment |
+| `terraform.yml` | `fmt`, `validate` and blocking Checkov. On merge, `terraform plan` and `apply` run behind the `terraform-apply` environment |
 | `dependabot.yml` | Weekly updates for pip, Docker, Actions and Terraform |
 
 The private `prompts.py` module is stubbed in CI.
 
-AWS access uses GitHub OIDC, so no long-lived keys are stored. Three roles are scoped by the token's `sub` claim: a read-only **plan** role (pull requests), an **apply** role (only the `terraform-apply` environment) and a **CI/deploy** role (`main` branch and the `production` environment, limited to ECR push and a namespaced EKS edit entry).
+AWS access uses GitHub OIDC, so no long-lived keys are stored. Two roles are scoped by the token's `sub` claim: an **apply** role (only the `terraform-apply` environment) and a **CI/deploy** role (`main` branch and the `production` environment, limited to ECR push and a namespaced EKS edit entry).
 
 `scripts/deploy_eks.sh` renders `k8s/overlays/eks`, syncs secrets from Secrets Manager, waits for the web and worker rollouts and runs `kubectl rollout undo` if either fails.
 
 One-time setup after the first `terraform apply`:
 
-1. Set the repo variables `AWS_ROLE_ARN`, `AWS_PLAN_ROLE_ARN` and `AWS_APPLY_ROLE_ARN` from the Terraform outputs (`github_ci_role_arn`, `github_plan_role_arn`, `github_apply_role_arn`).
+1. Set the repo variables `AWS_ROLE_ARN` and `AWS_APPLY_ROLE_ARN` from the Terraform outputs (`github_ci_role_arn`, `github_apply_role_arn`).
 2. Create the `production` and `terraform-apply` GitHub environments and add required reviewers for the approval gate.
 3. Put the app keys in the `confine/app` secret: `SECRET_KEY`, `JWT_SECRET_KEY`, `MUSIXMATCH_APIKEY`, `OPENROUTER_APIKEY`, and optionally `OPENROUTER_MODEL` and `SENTRY_DSN`.
 
-The plan, apply and deploy jobs are skipped until their variables exist.
+The apply and deploy jobs are skipped until their variables exist.
 
 ## Deployment
 

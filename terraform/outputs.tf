@@ -33,11 +33,6 @@ output "app_secret_arn" {
   value = aws_secretsmanager_secret.app.arn
 }
 
-output "github_plan_role_arn" {
-  description = "Set as the AWS_PLAN_ROLE_ARN variable in the GitHub repo."
-  value       = aws_iam_role.github_plan.arn
-}
-
 output "github_apply_role_arn" {
   description = "Set as the AWS_APPLY_ROLE_ARN variable in the GitHub repo."
   value       = aws_iam_role.github_apply.arn

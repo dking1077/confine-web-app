@@ -1,11 +1,8 @@
-# Managed Postgres, replacing k8s/postgres-deployment.yaml in AWS.
-
 resource "aws_db_subnet_group" "this" {
   name       = "${var.project}-db"
   subnet_ids = module.vpc.private_subnets
 }
 
-# Only the EKS worker nodes (where web/celery pods run) may reach the database.
 resource "aws_security_group" "rds" {
   name        = "${var.project}-rds"
   description = "Postgres access from EKS nodes only"
@@ -30,8 +27,7 @@ resource "aws_db_instance" "postgres" {
   db_name  = "confine"
   username = "confine"
 
-  # RDS generates the master password and stores/rotates it in Secrets Manager,
-  # so it never appears in code or Terraform state.
+  # password is generated and kept in Secrets Manager, not in state
   manage_master_user_password = true
 
   allocated_storage     = var.db_allocated_storage
@@ -55,7 +51,6 @@ resource "aws_db_instance" "postgres" {
   final_snapshot_identifier  = var.db_deletion_protection ? "${var.project}-postgres-final" : null
 }
 
-# Managed Redis (Celery broker/results, cache, JWT blocklist, rate limiting).
 resource "aws_elasticache_subnet_group" "this" {
   name       = "${var.project}-redis"
   subnet_ids = module.vpc.private_subnets
@@ -89,6 +84,6 @@ resource "aws_elasticache_replication_group" "redis" {
   security_group_ids = [aws_security_group.redis.id]
 
   at_rest_encryption_enabled = true
-  # In-transit TLS needs rediss:// URLs and Celery ssl options in the app; left off for now.
+  # TLS would need rediss:// URLs and Celery ssl options in the app
   transit_encryption_enabled = false
 }

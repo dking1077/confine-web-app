@@ -1,5 +1,4 @@
-# Lets GitHub Actions authenticate to AWS with short-lived tokens (OIDC),
-# so no long-lived AWS keys are stored in GitHub secrets.
+# GitHub Actions authenticates with OIDC, so no AWS keys are stored in GitHub.
 resource "aws_iam_openid_connect_provider" "github" {
   url             = "https://token.actions.githubusercontent.com"
   client_id_list  = ["sts.amazonaws.com"]
@@ -21,8 +20,7 @@ data "aws_iam_policy_document" "github_assume" {
       values   = ["sts.amazonaws.com"]
     }
 
-    # Only workflows on the listed branches (or the production environment, used
-    # by the deploy job) of this repo can assume the role.
+    # main branch (image push) or the production environment (deploy job)
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
@@ -64,8 +62,7 @@ resource "aws_iam_role_policy" "github_ecr_push" {
   policy = data.aws_iam_policy_document.github_ecr_push.json
 }
 
-# Deploy job: read the secrets it syncs into the cluster and describe the cluster
-# for `aws eks update-kubeconfig`. In-cluster rights come from the EKS access entry in main.tf.
+# Deploy job permissions. In-cluster rights come from the EKS access entry in main.tf.
 data "aws_iam_policy_document" "github_deploy" {
   statement {
     actions   = ["eks:DescribeCluster"]
@@ -92,63 +89,7 @@ resource "aws_iam_role_policy" "github_deploy" {
   policy = data.aws_iam_policy_document.github_deploy.json
 }
 
-# --- Terraform plan (pull requests): read-only ---
-locals {
-  state_bucket = "${var.project}-tfstate-${data.aws_caller_identity.current.account_id}"
-}
-
-data "aws_iam_policy_document" "github_plan_assume" {
-  statement {
-    actions = ["sts:AssumeRoleWithWebIdentity"]
-
-    principals {
-      type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github.arn]
-    }
-
-    condition {
-      test     = "StringEquals"
-      variable = "token.actions.githubusercontent.com:aud"
-      values   = ["sts.amazonaws.com"]
-    }
-
-    condition {
-      test     = "StringEquals"
-      variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repository}:pull_request"]
-    }
-  }
-}
-
-resource "aws_iam_role" "github_plan" {
-  name               = "${var.project}-github-tf-plan"
-  assume_role_policy = data.aws_iam_policy_document.github_plan_assume.json
-}
-
-resource "aws_iam_role_policy_attachment" "github_plan_readonly" {
-  role       = aws_iam_role.github_plan.name
-  policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
-}
-
-# Plans need the state file and a lock object in the state bucket.
-data "aws_iam_policy_document" "github_plan_state" {
-  statement {
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = ["arn:aws:s3:::${local.state_bucket}/*"]
-  }
-  statement {
-    actions   = ["s3:ListBucket"]
-    resources = ["arn:aws:s3:::${local.state_bucket}"]
-  }
-}
-
-resource "aws_iam_role_policy" "github_plan_state" {
-  name   = "tf-state"
-  role   = aws_iam_role.github_plan.id
-  policy = data.aws_iam_policy_document.github_plan_state.json
-}
-
-# --- Terraform apply (merge to main): only via the approval-gated environment ---
+# Terraform apply, only from the terraform-apply environment
 data "aws_iam_policy_document" "github_apply_assume" {
   statement {
     actions = ["sts:AssumeRoleWithWebIdentity"]
@@ -177,8 +118,7 @@ resource "aws_iam_role" "github_apply" {
   assume_role_policy = data.aws_iam_policy_document.github_apply_assume.json
 }
 
-# Broad because this stack creates IAM roles, EKS, RDS and networking. Tighten to a
-# custom policy (or a permissions boundary) before using this in a shared account.
+# Broad because the stack creates IAM, EKS, RDS and networking; tighten for shared accounts.
 resource "aws_iam_role_policy_attachment" "github_apply_admin" {
   role       = aws_iam_role.github_apply.name
   policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"

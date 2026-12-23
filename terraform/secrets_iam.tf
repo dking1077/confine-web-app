@@ -1,16 +1,14 @@
 data "aws_caller_identity" "current" {}
 
-# Container for the third-party keys and JWT secret. Terraform creates only the
-# empty secret; set the value out-of-band so it never lands in state:
-#   aws secretsmanager put-secret-value --secret-id confine/app --secret-string file://secrets.json
+# Empty secret for the API keys; set the value with `aws secretsmanager put-secret-value`
+# so it never lands in state.
 resource "aws_secretsmanager_secret" "app" {
   name                    = "${var.project}/app"
   description             = "MusixMatch, OpenRouter, JWT and Sentry credentials"
   recovery_window_in_days = 7
 }
 
-# IRSA: lets the pods' Kubernetes service account assume an IAM role through the
-# cluster's OIDC provider, instead of sharing the node's instance role.
+# IRSA: pods assume this role through the cluster OIDC provider.
 data "aws_iam_policy_document" "app_assume" {
   statement {
     actions = ["sts:AssumeRoleWithWebIdentity"]
@@ -39,7 +37,6 @@ resource "aws_iam_role" "app" {
   assume_role_policy = data.aws_iam_policy_document.app_assume.json
 }
 
-# Least privilege: read exactly the two secrets the app needs.
 data "aws_iam_policy_document" "app_secrets" {
   statement {
     actions = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]

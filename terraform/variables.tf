@@ -5,7 +5,7 @@ variable "region" {
 }
 
 variable "project" {
-  description = "Name prefix for resources; also the EKS cluster name."
+  description = "Name prefix and EKS cluster name."
   type        = string
   default     = "confine"
 }
@@ -44,7 +44,6 @@ variable "k8s_service_account" {
   default     = "confine-app"
 }
 
-# --- Data layer ---
 variable "db_instance_class" {
   type    = string
   default = "db.t4g.micro"
@@ -78,7 +77,6 @@ variable "redis_node_type" {
   default = "cache.t4g.micro"
 }
 
-# --- CI/CD ---
 variable "github_repository" {
   description = "owner/repo allowed to assume the CI role via OIDC."
   type        = string
@@ -89,16 +87,4 @@ variable "github_branches" {
   description = "Branches whose workflows may push images."
   type        = list(string)
   default     = ["main"]
-}
-
-# --- Cost guardrail ---
-variable "monthly_budget_usd" {
-  type    = number
-  default = 100
-}
-
-variable "budget_alert_email" {
-  description = "Email for budget alerts. Leave empty to skip creating the budget."
-  type        = string
-  default     = ""
 }
