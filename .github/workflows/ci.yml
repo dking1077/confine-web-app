@@ -72,7 +72,7 @@ jobs:
         run: docker build -t confine-web-app:ci .
 
       - name: scan image (trivy)
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: confine-web-app:ci
           severity: HIGH,CRITICAL
