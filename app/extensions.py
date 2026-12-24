@@ -31,7 +31,7 @@ limiter = Limiter(
     storage_uri=os.getenv("REDIS_URL", "redis://localhost:6379/1")
 )
 
-# redis dbs: 0 celery, 1 limiter, 2 search cache, 3 token blocklist, 4 job owners
+# redis dbs: 0 celery, 1 limiter, 2 search cache, 3 token blocklist, 4 job owners, 5 breaker, 6 tabs
 redis_blocklist = redis.Redis.from_url(
     os.getenv("REDIS_URL_BLOCKLIST", "redis://redis:6379/3"),
     decode_responses=True

@@ -16,4 +16,5 @@ data:
   REDIS_URL_CACHE: redis://redis:6379/2
   REDIS_URL_BLOCKLIST: redis://redis:6379/3
   REDIS_URL_JOBS: redis://redis:6379/4
+  REDIS_URL_TABS: redis://redis:6379/6
   CORS_ORIGINS: http://localhost:5000

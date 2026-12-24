@@ -206,7 +206,7 @@ def process_input(self, concepts, semantics, instructions, input_text):
         logger.info("applying transforms=%s", applied, extra={"request_id": request_id})
 
         ai_client = AIService(api_key=current_app.config["OPENROUTER_APIKEY"], model=current_app.config["OPENROUTER_MODEL"])
-        display_result = ai_client.transform_lyrics(concepts, semantics, instructions, input_text)
+        display_result = ai_client.transform_lyrics(input_text, concepts, semantics, instructions)
 
         return {"display_result": display_result}
 

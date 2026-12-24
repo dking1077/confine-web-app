@@ -1,11 +1,10 @@
+import os
 import redis
 import json
 
 
-redis_tab_cache = redis.Redis(
-    host="redis",
-    port=6379,
-    db=3,
+redis_tab_cache = redis.Redis.from_url(
+    os.getenv("REDIS_URL_TABS", "redis://redis:6379/6"),
     decode_responses=True
 )
 
