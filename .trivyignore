@@ -1,0 +1,2 @@
+# pip bundles pkg_resources from setuptools 70.3.0. The real setuptools in the image is 84.x.
+CVE-2025-47273
